@@ -4,7 +4,7 @@ Eine Home-Assistant-Dashboard-Karte im Look des Spotify-Players, mit den Bediene
 
 ![Player](images/player.png)
 ![Warteschlange, Bibliothek, Playlist, Suche](images/views.png)
-![Footer-Modus auf dem Handy: kompakt, ausgeklappt, Leerlauf, Geräteauswahl](images/footer.png)
+![Footer-Modus auf dem Handy: kompakt, Suche, ausgeklappt](images/footer.png)
 
 ## Funktionen
 
@@ -63,12 +63,12 @@ In einer **Abschnitte**-Ansicht (Sections) kann eine Karte als Fußzeile unten a
 type: custom:spotify-player-card
 entity: media_player.spotifyplus_dein_name
 layout: footer
-compact_height: 20vh   # optional, Höhe der kompakten Leiste
+compact_height: 10vh   # optional, Höhe der kompakten Leiste
 ```
 
 Verhalten:
 
-- Oben auf der Seite zeigt die Karte nur eine kompakte Leiste (ca. 1/5 des Bildschirms) mit Titel, Herz und Steuerung, das Albumcover liegt unscharf im Hintergrund.
+- Oben auf der Seite zeigt die Karte nur eine kompakte Leiste (ca. 1/10 des Bildschirms) mit Cover, Titel, Herz, Zurück, Play und Weiter, das Albumcover liegt unscharf im Hintergrund.
 - Scrollst du ganz nach unten, klappt der volle Player mit Warteschlange, Bibliothek, Suche und Geräten auf.
 - Scrollst du wieder nach oben, wird er wieder kompakt. Alternativ mit dem Pfeil auf- und zuklappen.
 

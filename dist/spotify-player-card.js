@@ -9,10 +9,10 @@
  *   height: 640                             (optional, px)
  *   default_tab: player                     (player | queue | library | search | devices)
  *   layout: full                            (full | footer)  footer = compact bar that expands at page end
- *   compact_height: 20vh                    (optional, height of the compact footer bar)
+ *   compact_height: 10vh                    (optional, height of the compact footer bar)
  */
 
-const CARD_VERSION = "0.2.0";
+const CARD_VERSION = "0.2.1";
 
 const ICONS = {
   play: "M8 5.14v13.72a1 1 0 0 0 1.5.86l11-6.86a1 1 0 0 0 0-1.72l-11-6.86A1 1 0 0 0 8 5.14z",
@@ -30,6 +30,7 @@ const ICONS = {
   library: "M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-1 9h-4v4h-2v-4H9V9h4V5h2v4h4v2z",
   search: "M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z",
   home: "M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z",
+  close: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z",
   up: "M7.41 15.41 12 10.83l4.59 4.58L18 14l-6-6-6 6z",
   down: "M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z",
   back: "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z",
@@ -98,7 +99,7 @@ class SpotifyPlayerCard extends HTMLElement {
 
   setConfig(config) {
     if (!config || !config.entity) throw new Error("Bitte eine SpotifyPlus media_player-Entität angeben (entity).");
-    this._config = { height: 640, default_tab: "player", layout: "full", compact_height: "20vh", ...config };
+    this._config = { height: 640, default_tab: "player", layout: "full", compact_height: "10vh", ...config };
     this._footer = this._config.layout === "footer";
     if (this._footer && this.isConnected) this._attachScroll();
     else if (!this._footer) this._detachScroll();
@@ -156,6 +157,21 @@ class SpotifyPlayerCard extends HTMLElement {
     this._lastTop = null;
     this._onScroll = (e) => this._handleScroll(e);
     window.addEventListener("scroll", this._onScroll, { passive: true });
+    // Already at the very end (e.g. right after collapsing): a further downward swipe/wheel expands.
+    this._onWheel = (e) => {
+      if (e.deltaY > 0) this._pushDown();
+    };
+    this._onTouchStart = (e) => (this._touchY = e.touches[0]?.clientY);
+    this._onTouchMove = (e) => {
+      const y = e.touches[0]?.clientY;
+      if (this._touchY != null && y != null && this._touchY - y > 40) {
+        this._touchY = null;
+        this._pushDown();
+      }
+    };
+    window.addEventListener("wheel", this._onWheel, { passive: true });
+    window.addEventListener("touchstart", this._onTouchStart, { passive: true });
+    window.addEventListener("touchmove", this._onTouchMove, { passive: true });
     // The scroll container can appear late (dashboard still rendering), so look again shortly.
     const hook = () => {
       const sp = this._scrollParent();
@@ -172,6 +188,9 @@ class SpotifyPlayerCard extends HTMLElement {
   _detachScroll() {
     if (this._onScroll) {
       window.removeEventListener("scroll", this._onScroll);
+      window.removeEventListener("wheel", this._onWheel);
+      window.removeEventListener("touchstart", this._onTouchStart);
+      window.removeEventListener("touchmove", this._onTouchMove);
       this._scrollEl?.removeEventListener("scroll", this._onScroll);
     }
     this._scrollEl = null;
@@ -197,17 +216,44 @@ class SpotifyPlayerCard extends HTMLElement {
     }
   }
 
+  _scrollInfo() {
+    const el = this._scrollEl || document.scrollingElement || document.documentElement;
+    const view = el === this._scrollEl ? el.clientHeight : Math.max(window.innerHeight, el.clientHeight);
+    return { el, atBottom: el.scrollHeight - view - el.scrollTop < 48 };
+  }
+
+  _pushDown() {
+    if (this._expanded || Date.now() - (this._modeChangedAt || 0) < 600) return;
+    const { el, atBottom } = this._scrollInfo();
+    if (atBottom) this._setExpanded(true, el);
+  }
+
   _setExpanded(v, scrollEl = null) {
     if (!this._footer || this._expanded === v) return;
     this._expanded = v;
     this._modeChangedAt = Date.now();
     this._anchorTop = null;
+    if (!v) {
+      // Next time it opens, show the player first.
+      this._closePicker();
+      if (this._tab !== "player" || this._detail) {
+        this._tab = "player";
+        this._detail = null;
+        this._renderPanel();
+      }
+    }
     this._applyMode();
-    if (v && scrollEl) {
+    if (v) {
+      // Bring the whole expanded player into view (it sits at the end of the page).
+      const el = scrollEl || this._scrollInfo().el;
       setTimeout(() => {
-        scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: "smooth" });
         this._modeChangedAt = Date.now();
-      }, 320);
+        el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+        setTimeout(() => {
+          const r = this.getBoundingClientRect();
+          if (r.top < 0 || r.bottom > window.innerHeight + 1) this.scrollIntoView({ block: "end", behavior: "smooth" });
+        }, 450);
+      }, 360);
     }
   }
 
@@ -384,15 +430,15 @@ class SpotifyPlayerCard extends HTMLElement {
                 <div class="artist" id="c-artist"></div>
               </div>
               <button class="icon like" id="c-like" title="Zu Lieblingssongs hinzufügen">${svg("heartOutline", 22)}</button>
-              <button class="icon" id="c-expand" title="Player öffnen">${svg("up", 26)}</button>
             </div>
             <div class="c-controls">
               <button class="icon toggle" id="c-shuffle" title="Zufallswiedergabe">${svg("shuffle", 22)}</button>
               <button class="icon" id="c-prev" title="Zurück">${svg("prev", 26)}</button>
-              <button class="playbtn small" id="c-play" title="Wiedergabe">${svg("play", 26)}</button>
+              <button class="playbtn small" id="c-play" title="Wiedergabe">${svg("play", 22)}</button>
               <button class="icon" id="c-next" title="Weiter">${svg("next", 26)}</button>
               <button class="icon toggle" id="c-repeat" title="Wiederholen">${svg("repeat", 22)}<i class="one">1</i></button>
             </div>
+            <button class="icon" id="c-expand" title="Player öffnen">${svg("up", 26)}</button>
             <div class="c-progress"><div id="c-progress"></div></div>
           </div>
           <button class="collapse" id="collapse" title="Verkleinern">${svg("down", 28)}</button>
@@ -636,7 +682,7 @@ class SpotifyPlayerCard extends HTMLElement {
     });
     set("play", (e) => (e.innerHTML = svg(playing ? "pause" : "play", 30)));
     set("mini-play", (e) => (e.innerHTML = svg(playing ? "pause" : "play", 22)));
-    set("c-play", (e) => (e.innerHTML = svg(playing ? "pause" : "play", 26)));
+    set("c-play", (e) => (e.innerHTML = svg(playing ? "pause" : "play", 22)));
     for (const id of ["shuffle", "c-shuffle"]) set(id, (e) => e.classList.toggle("on", !!a.shuffle));
     for (const id of ["repeat", "c-repeat"])
       set(id, (e) => {
@@ -912,7 +958,8 @@ class SpotifyPlayerCard extends HTMLElement {
   _renderSearch(p) {
     if (this._detail) return this._renderDetail(p);
     p.innerHTML = `<h2>Suche</h2>
-      <form id="sform"><input class="filter big" id="q" type="search" placeholder="Was möchtest du hören?" value="${esc(this._searchQuery)}" /></form>
+      <form id="sform" class="sform"><input class="filter big" id="q" type="search" autocomplete="off" placeholder="Was möchtest du hören?" value="${esc(this._searchQuery)}" />
+      <button type="button" class="clear${this._searchQuery ? "" : " hidden"}" id="qclear" title="Suche leeren">${svg("close", 22)}</button></form>
       <div id="s-body"></div>`;
     const q = p.querySelector("#q");
     p.querySelector("#sform").addEventListener("submit", (e) => {
@@ -920,8 +967,17 @@ class SpotifyPlayerCard extends HTMLElement {
       q.blur();
       this._doSearch(q.value);
     });
+    const clear = p.querySelector("#qclear");
+    clear.addEventListener("click", () => {
+      clearTimeout(t);
+      q.value = "";
+      clear.classList.add("hidden");
+      this._doSearch("");
+      q.focus();
+    });
     let t;
     q.addEventListener("input", () => {
+      clear.classList.toggle("hidden", !q.value);
       clearTimeout(t);
       t = setTimeout(() => this._doSearch(q.value), 600);
     });
@@ -1114,9 +1170,14 @@ h3 { font-size: 16px; margin: 18px 0 6px; }
 /* footer layout */
 .compact-view, .collapse { display: none; }
 .root.footer.expanded { height: min(var(--card-height), calc(100dvh - 72px)); }
-.root.footer.compact { height: var(--compact-height); min-height: 132px; max-height: 260px; }
+.root.footer.compact { height: var(--compact-height); min-height: 64px; max-height: 130px; }
 .root.compact > .panel, .root.compact > .bar, .root.compact > .tabs { display: none; }
-.root.compact .compact-view { position: relative; display: flex; flex-direction: column; justify-content: space-between; height: 100%; box-sizing: border-box; padding: 12px 14px 10px; }
+.root.compact .compact-view { position: relative; display: flex; align-items: center; gap: 4px; height: 100%; box-sizing: border-box; padding: 6px 6px 8px 10px; }
+.compact-view .c-top { flex: 1; }
+.compact-view #c-shuffle, .compact-view #c-repeat { display: none; }
+@media (min-width: 520px) { .compact-view #c-shuffle, .compact-view #c-repeat { display: inline-flex; } }
+.compact-view .c-controls { gap: 2px; }
+.compact-view .playbtn.small { width: 38px; height: 38px; }
 .root.compact .bg { filter: blur(18px) saturate(1.3) brightness(.55); transform: scale(1.2); }
 .root.compact .bg::after { background: linear-gradient(180deg, rgba(0,0,0,.15), rgba(0,0,0,.55)); }
 .c-top { display: flex; align-items: center; gap: 10px; cursor: pointer; min-width: 0; }
@@ -1124,10 +1185,14 @@ h3 { font-size: 16px; margin: 18px 0 6px; }
 #c-cover.empty { visibility: hidden; }
 .c-text { flex: 1; min-width: 0; font-size: 14px; }
 .c-text .artist { font-size: 12px; color: rgba(255,255,255,.75); }
-#c-expand { color: #fff; }
-.c-controls { display: flex; align-items: center; justify-content: space-around; }
+#c-expand { color: #fff; padding: 4px; }
+.c-controls { display: flex; align-items: center; }
 .c-controls .icon:not(.toggle) { color: #fff; }
-.playbtn.small { width: 46px; height: 46px; }
+.sform { position: relative; }
+.sform .filter.big { padding-right: 44px; }
+.sform input::-webkit-search-cancel-button { -webkit-appearance: none; display: none; }
+.clear { position: absolute; right: 6px; top: 6px; width: 34px; height: 34px; display: flex; align-items: center; justify-content: center; color: #000; border-radius: 50%; }
+.clear.hidden { display: none; }
 .c-progress { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: rgba(255,255,255,.2); }
 .c-progress div { height: 100%; width: 0; background: #fff; }
 .root.expanded .collapse { display: flex; position: absolute; top: 4px; right: 6px; z-index: 3; color: #fff; background: rgba(0,0,0,.3); border-radius: 50%; padding: 4px; }
