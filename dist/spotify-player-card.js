@@ -8,9 +8,11 @@
  *   entity: media_player.spotifyplus_xxx   (required)
  *   height: 640                             (optional, px)
  *   default_tab: player                     (player | queue | library | search | devices)
+ *   layout: full                            (full | footer)  footer = compact bar that expands at page end
+ *   compact_height: 20vh                    (optional, height of the compact footer bar)
  */
 
-const CARD_VERSION = "0.1.0";
+const CARD_VERSION = "0.2.0";
 
 const ICONS = {
   play: "M8 5.14v13.72a1 1 0 0 0 1.5.86l11-6.86a1 1 0 0 0 0-1.72l-11-6.86A1 1 0 0 0 8 5.14z",
@@ -28,6 +30,8 @@ const ICONS = {
   library: "M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-1 9h-4v4h-2v-4H9V9h4V5h2v4h4v2z",
   search: "M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z",
   home: "M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z",
+  up: "M7.41 15.41 12 10.83l4.59 4.58L18 14l-6-6-6 6z",
+  down: "M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z",
   back: "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z",
   addQueue: "M14 10H3v2h11v-2zm0-4H3v2h11V6zm4 8v-4h-2v4h-4v2h4v4h2v-4h4v-2h-4zM3 16h7v-2H3v2z",
   music: "M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z",
@@ -94,12 +98,16 @@ class SpotifyPlayerCard extends HTMLElement {
 
   setConfig(config) {
     if (!config || !config.entity) throw new Error("Bitte eine SpotifyPlus media_player-Entität angeben (entity).");
-    this._config = { height: 640, default_tab: "player", ...config };
+    this._config = { height: 640, default_tab: "player", layout: "full", compact_height: "20vh", ...config };
+    this._footer = this._config.layout === "footer";
+    if (this._footer && this.isConnected) this._attachScroll();
+    else if (!this._footer) this._detachScroll();
     this._tab = this._config.default_tab;
     if (this._built) this._renderPanel();
   }
 
   getCardSize() {
+    if (this._footer) return 3;
     return Math.ceil((this._config?.height || 640) / 50);
   }
 
@@ -122,15 +130,210 @@ class SpotifyPlayerCard extends HTMLElement {
 
   connectedCallback() {
     this._timer = setInterval(() => this._tickProgress(), 500);
+    if (this._footer) this._attachScroll();
   }
 
   disconnectedCallback() {
     clearInterval(this._timer);
+    this._detachScroll();
+  }
+
+  // ---------- footer: compact <-> expanded on scroll ----------
+  _scrollParent() {
+    // Walk up through shadow roots to find the element that actually scrolls the dashboard.
+    let node = this;
+    while (node) {
+      node = node.parentElement || node.getRootNode?.().host;
+      if (!node || node === document.body || node === document.documentElement) break;
+      const oy = getComputedStyle(node).overflowY;
+      if ((oy === "auto" || oy === "scroll") && node.scrollHeight > node.clientHeight + 1) return node;
+    }
+    return null;
+  }
+
+  _attachScroll() {
+    this._detachScroll();
+    this._lastTop = null;
+    this._onScroll = (e) => this._handleScroll(e);
+    window.addEventListener("scroll", this._onScroll, { passive: true });
+    // The scroll container can appear late (dashboard still rendering), so look again shortly.
+    const hook = () => {
+      const sp = this._scrollParent();
+      if (sp && sp !== this._scrollEl) {
+        this._scrollEl?.removeEventListener("scroll", this._onScroll);
+        this._scrollEl = sp;
+        sp.addEventListener("scroll", this._onScroll, { passive: true });
+      }
+    };
+    hook();
+    this._hookTimer = setTimeout(hook, 1500);
+  }
+
+  _detachScroll() {
+    if (this._onScroll) {
+      window.removeEventListener("scroll", this._onScroll);
+      this._scrollEl?.removeEventListener("scroll", this._onScroll);
+    }
+    this._scrollEl = null;
+    clearTimeout(this._hookTimer);
+  }
+
+  _handleScroll(e) {
+    const t = e.currentTarget;
+    const el = t === window ? document.scrollingElement || document.documentElement : t;
+    const top = el.scrollTop;
+    const view = t === window ? Math.max(window.innerHeight, el.clientHeight) : el.clientHeight;
+    const max = el.scrollHeight - view;
+    const delta = this._lastTop == null ? 0 : top - this._lastTop;
+    this._lastTop = top;
+    if (this._expanded) this._anchorTop = Math.max(this._anchorTop ?? top, top);
+    if (Date.now() - (this._modeChangedAt || 0) < 600) return;
+    if (!this._expanded) {
+      // Expand when the user scrolls down to the very end of the page.
+      if (delta > 0 && max - top < 48) this._setExpanded(true, el);
+    } else {
+      // Collapse as soon as the user scrolls back up a bit.
+      if (this._anchorTop - top > 60) this._setExpanded(false);
+    }
+  }
+
+  _setExpanded(v, scrollEl = null) {
+    if (!this._footer || this._expanded === v) return;
+    this._expanded = v;
+    this._modeChangedAt = Date.now();
+    this._anchorTop = null;
+    this._applyMode();
+    if (v && scrollEl) {
+      setTimeout(() => {
+        scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: "smooth" });
+        this._modeChangedAt = Date.now();
+      }, 320);
+    }
+  }
+
+  _applyMode() {
+    const root = this.shadowRoot.querySelector(".root");
+    if (!root) return;
+    root.classList.toggle("footer", this._footer);
+    root.classList.toggle("compact", this._footer && !this._expanded);
+    root.classList.toggle("expanded", this._footer && !!this._expanded);
   }
 
   // ---------- service helpers ----------
   _call(domain, service, data = {}) {
     return this._hass.callService(domain, service, { entity_id: this._config.entity, ...data });
+  }
+
+  _isIdle() {
+    const st = this._state;
+    if (!st) return true;
+    const a = st.attributes;
+    if (["off", "idle", "unavailable", "unknown", "standby"].includes(st.state)) return true;
+    return !a.source && !a.sp_device_name;
+  }
+
+  _playPause() {
+    if (this._isIdle()) return this._openPicker();
+    return this._call("media_player", "media_play_pause");
+  }
+
+  _toggleShuffle() {
+    return this._call("media_player", "shuffle_set", { shuffle: !this._state?.attributes.shuffle });
+  }
+
+  _cycleRepeat() {
+    const cur = this._state?.attributes.repeat || "off";
+    return this._call("media_player", "repeat_set", { repeat: { off: "all", all: "one", one: "off" }[cur] || "off" });
+  }
+
+  // Last played track (and its context), used for idle display and resuming.
+  async _loadLastPlayed(force = false) {
+    if (this._lastLoading) return this._lastLoading;
+    if (!force && this._last && Date.now() - this._last.at < 300000) return this._last;
+    this._lastLoading = (async () => {
+      try {
+        const res = await this._sp("get_player_recent_tracks", { limit: 1 });
+        const h = res?.items?.[0];
+        const row = toRow(h);
+        this._last = row ? { ...row, context: h?.context?.uri || null, at: Date.now() } : { at: Date.now() };
+      } catch (e) {
+        this._last = { at: Date.now() };
+      }
+      this._lastLoading = null;
+      this._updatePlayer();
+      return this._last;
+    })();
+    return this._lastLoading;
+  }
+
+  // ---------- device picker (play from idle) ----------
+  _openPicker() {
+    if (this._footer && !this._expanded) this._setExpanded(true);
+    const sheet = this.shadowRoot.getElementById("sheet");
+    sheet.classList.remove("hidden");
+    this._pickerDevices = [...(this._state?.attributes.source_list || [])];
+    this._paintPicker();
+    this._refreshPicker();
+    this._loadLastPlayed();
+  }
+
+  _closePicker() {
+    this.shadowRoot.getElementById("sheet")?.classList.add("hidden");
+  }
+
+  async _refreshPicker() {
+    this._pickerLoading = true;
+    this._paintPicker();
+    const res = await this._safe(() => this._sp("get_spotify_connect_devices", { refresh: true }), "Geräte laden fehlgeschlagen");
+    const names = (res?.Items || []).map((d) => d.Name).filter(Boolean);
+    this._pickerDevices = [...new Set([...(this._pickerDevices || []), ...names])];
+    this._pickerLoading = false;
+    this._paintPicker();
+  }
+
+  _paintPicker() {
+    const list = this.shadowRoot.getElementById("sheet-list");
+    if (!list) return;
+    const names = this._pickerDevices || [];
+    const last = this._last?.name ? `<div class="sheet-last">Startet: <b>${esc(this._last.name)}</b> · ${esc(this._last.sub)}</div>` : "";
+    this.shadowRoot.getElementById("sheet-info").innerHTML = last;
+    if (!names.length) {
+      list.innerHTML = this._pickerLoading
+        ? `<div class="loading"><div class="spinner"></div></div>`
+        : `<div class="empty-msg">Keine Geräte gefunden. Öffne Spotify auf einem Gerät oder schalte den Lautsprecher ein.</div>`;
+      return;
+    }
+    list.innerHTML =
+      names
+        .map(
+          (n) => `<div class="row device-row" data-src="${esc(n)}"><div class="thumb ph">${svg("speaker", 22)}</div>
+          <div class="row-text"><div class="row-title">${esc(n)}</div><div class="row-sub">Spotify Connect</div></div></div>`
+        )
+        .join("") + (this._pickerLoading ? `<div class="loading small"><div class="spinner"></div></div>` : "");
+  }
+
+  async _playOnDevice(name, row) {
+    row?.classList.add("busy");
+    const last = await this._loadLastPlayed(true);
+    const dev = { device_id: name };
+    let ok = false;
+    if (last?.uri && last.context && !/:collection$/.test(last.context)) {
+      ok = await this._safe(
+        () => this._spNoResp("player_media_play_context", { context_uri: last.context, offset_uri: last.uri, ...dev }).then(() => true),
+        "Fortsetzen im Kontext fehlgeschlagen"
+      );
+    }
+    if (!ok && last?.uri) {
+      ok = await this._safe(() => this._spNoResp("player_media_play_tracks", { uris: last.uri, ...dev }).then(() => true), "Abspielen fehlgeschlagen");
+    }
+    if (!ok) {
+      ok = await this._safe(() => this._spNoResp("player_transfer_playback", { device_id: name, play: true }).then(() => true), "Gerätewechsel fehlgeschlagen");
+    }
+    row?.classList.remove("busy");
+    if (ok) {
+      this._closePicker();
+      this._toast(`Wiedergabe auf ${name}`);
+    }
   }
 
   async _sp(service, data = {}) {
@@ -171,8 +374,28 @@ class SpotifyPlayerCard extends HTMLElement {
     this.shadowRoot.innerHTML = `
       <style>${STYLES}</style>
       <ha-card>
-        <div class="root" style="--card-height:${h}px">
+        <div class="root" style="--card-height:${h}px; --compact-height:${this._config.compact_height}">
           <div class="bg" id="bg"></div>
+          <div class="compact-view" id="compact">
+            <div class="c-top">
+              <img id="c-cover" alt="" />
+              <div class="c-text">
+                <div class="title" id="c-title"></div>
+                <div class="artist" id="c-artist"></div>
+              </div>
+              <button class="icon like" id="c-like" title="Zu Lieblingssongs hinzufügen">${svg("heartOutline", 22)}</button>
+              <button class="icon" id="c-expand" title="Player öffnen">${svg("up", 26)}</button>
+            </div>
+            <div class="c-controls">
+              <button class="icon toggle" id="c-shuffle" title="Zufallswiedergabe">${svg("shuffle", 22)}</button>
+              <button class="icon" id="c-prev" title="Zurück">${svg("prev", 26)}</button>
+              <button class="playbtn small" id="c-play" title="Wiedergabe">${svg("play", 26)}</button>
+              <button class="icon" id="c-next" title="Weiter">${svg("next", 26)}</button>
+              <button class="icon toggle" id="c-repeat" title="Wiederholen">${svg("repeat", 22)}<i class="one">1</i></button>
+            </div>
+            <div class="c-progress"><div id="c-progress"></div></div>
+          </div>
+          <button class="collapse" id="collapse" title="Verkleinern">${svg("down", 28)}</button>
           <div class="panel" id="panel"></div>
           <div class="bar" id="bar">
             <div class="now">
@@ -199,6 +422,17 @@ class SpotifyPlayerCard extends HTMLElement {
               .map(([k, i, l]) => `<button data-tab="${k}">${svg(i, 22)}<span>${l}</span></button>`)
               .join("")}
           </nav>
+          <div class="sheet hidden" id="sheet">
+            <div class="sheet-card">
+              <h3>Auf welchem Gerät abspielen?</h3>
+              <div id="sheet-info"></div>
+              <div class="list" id="sheet-list"></div>
+              <div class="sheet-actions">
+                <button class="link" id="sheet-refresh">Liste aktualisieren</button>
+                <button class="link" id="sheet-cancel">Abbrechen</button>
+              </div>
+            </div>
+          </div>
         </div>
       </ha-card>`;
     const $ = (id) => this.shadowRoot.getElementById(id);
@@ -210,7 +444,25 @@ class SpotifyPlayerCard extends HTMLElement {
       this._detail = null;
       this._renderPanel();
     });
-    $("mini-play").addEventListener("click", () => this._call("media_player", "media_play_pause"));
+    $("mini-play").addEventListener("click", () => this._playPause());
+    $("c-play").addEventListener("click", () => this._playPause());
+    $("c-prev").addEventListener("click", () => this._call("media_player", "media_previous_track"));
+    $("c-next").addEventListener("click", () => this._call("media_player", "media_next_track"));
+    $("c-shuffle").addEventListener("click", () => this._toggleShuffle());
+    $("c-repeat").addEventListener("click", () => this._cycleRepeat());
+    $("c-like").addEventListener("click", () => this._toggleLike());
+    $("c-expand").addEventListener("click", () => this._setExpanded(true));
+    $("compact").querySelector(".c-top").addEventListener("click", (e) => {
+      if (!e.target.closest("button")) this._setExpanded(true);
+    });
+    $("collapse").addEventListener("click", () => this._setExpanded(false));
+    $("sheet-cancel").addEventListener("click", () => this._closePicker());
+    $("sheet-refresh").addEventListener("click", () => this._refreshPicker());
+    $("sheet").addEventListener("click", (e) => {
+      if (e.target.id === "sheet") return this._closePicker();
+      const row = e.target.closest(".row[data-src]");
+      if (row) this._playOnDevice(row.dataset.src, row);
+    });
     $("mini-like").addEventListener("click", () => this._toggleLike());
     this._el.bar.querySelector(".now").addEventListener("click", (e) => {
       if (e.target.closest("button")) return;
@@ -218,6 +470,7 @@ class SpotifyPlayerCard extends HTMLElement {
       this._detail = null;
       this._renderPanel();
     });
+    this._applyMode();
     this._renderPanel();
   }
 
@@ -268,17 +521,11 @@ class SpotifyPlayerCard extends HTMLElement {
         </div>
       </div>`;
     const $ = (id) => p.querySelector("#" + id);
-    $("play").addEventListener("click", () => this._call("media_player", "media_play_pause"));
+    $("play").addEventListener("click", () => this._playPause());
     $("prev").addEventListener("click", () => this._call("media_player", "media_previous_track"));
     $("next").addEventListener("click", () => this._call("media_player", "media_next_track"));
-    $("shuffle").addEventListener("click", () =>
-      this._call("media_player", "shuffle_set", { shuffle: !this._state?.attributes.shuffle })
-    );
-    $("repeat").addEventListener("click", () => {
-      const cur = this._state?.attributes.repeat || "off";
-      const nxt = { off: "all", all: "one", one: "off" }[cur] || "off";
-      this._call("media_player", "repeat_set", { repeat: nxt });
-    });
+    $("shuffle").addEventListener("click", () => this._toggleShuffle());
+    $("repeat").addEventListener("click", () => this._cycleRepeat());
     $("like").addEventListener("click", () => this._toggleLike());
     $("device").addEventListener("click", () => {
       this._tab = "devices";
@@ -329,7 +576,10 @@ class SpotifyPlayerCard extends HTMLElement {
     const { pos, dur } = this._position();
     const root = this.shadowRoot;
     const mini = root.getElementById("mini-progress");
-    if (mini) mini.style.width = dur ? (pos / dur) * 100 + "%" : "0";
+    const pct = dur ? (pos / dur) * 100 + "%" : "0";
+    if (mini) mini.style.width = pct;
+    const cp = root.getElementById("c-progress");
+    if (cp) cp.style.width = pct;
     if (this._tab !== "player" || this._dragging.seek) return;
     const seek = root.getElementById("seek");
     if (!seek) return;
@@ -362,13 +612,16 @@ class SpotifyPlayerCard extends HTMLElement {
     }
     const a = st.attributes;
     const playing = st.state === "playing";
-    const idle = ["off", "idle", "unavailable", "unknown"].includes(st.state) && !a.media_title;
-    const title = idle ? "Nichts wird abgespielt" : a.media_title || "";
-    const artist = idle ? "Wähle Musik aus deiner Bibliothek oder suche danach" : a.media_artist || "";
-    const img = this._imageUrl();
+    const idle = this._isIdle() && !a.media_title;
+    if (idle) this._loadLastPlayed();
+    const last = idle && this._last?.name ? this._last : null;
+    const title = idle ? (last ? last.name : "Nichts wird abgespielt") : a.media_title || "";
+    const artist = idle ? (last ? `Zuletzt gehört · ${last.sub}` : "Tippe auf Play und wähle ein Gerät") : a.media_artist || "";
+    const img = idle ? last?.image || "" : this._imageUrl();
+    this.shadowRoot.querySelector(".root")?.classList.toggle("is-idle", idle);
 
     set("bg", (e) => (e.style.backgroundImage = img ? `url("${img}")` : "none"));
-    for (const [c, t, ar] of [["cover", "title", "artist"], ["mini-cover", "mini-title", "mini-artist"]]) {
+    for (const [c, t, ar] of [["cover", "title", "artist"], ["mini-cover", "mini-title", "mini-artist"], ["c-cover", "c-title", "c-artist"]]) {
       set(c, (e) => {
         if (img && e.getAttribute("src") !== img) e.src = img;
         e.classList.toggle("empty", !img);
@@ -379,15 +632,17 @@ class SpotifyPlayerCard extends HTMLElement {
     }
     set("ctx", (e) => {
       const pl = a.sp_playlist_name;
-      e.innerHTML = pl && pl !== "unknown" ? `<span>Wiedergabe von Playlist</span><b>${esc(pl)}</b>` : `<span>${esc(a.app_name || "Spotify")}</span>`;
+      e.innerHTML = idle ? `<span>Zuletzt gehört</span>` : pl && pl !== "unknown" ? `<span>Wiedergabe von Playlist</span><b>${esc(pl)}</b>` : `<span>${esc(a.app_name || "Spotify")}</span>`;
     });
     set("play", (e) => (e.innerHTML = svg(playing ? "pause" : "play", 30)));
     set("mini-play", (e) => (e.innerHTML = svg(playing ? "pause" : "play", 22)));
-    set("shuffle", (e) => e.classList.toggle("on", !!a.shuffle));
-    set("repeat", (e) => {
-      e.classList.toggle("on", a.repeat && a.repeat !== "off");
-      e.classList.toggle("is-one", a.repeat === "one");
-    });
+    set("c-play", (e) => (e.innerHTML = svg(playing ? "pause" : "play", 26)));
+    for (const id of ["shuffle", "c-shuffle"]) set(id, (e) => e.classList.toggle("on", !!a.shuffle));
+    for (const id of ["repeat", "c-repeat"])
+      set(id, (e) => {
+        e.classList.toggle("on", !!a.repeat && a.repeat !== "off");
+        e.classList.toggle("is-one", a.repeat === "one");
+      });
     set("devname", (e) => (e.textContent = a.source || a.sp_device_name || "Kein Gerät aktiv"));
     set("device", (e) => e.classList.toggle("on", !!a.source));
     set("mute", (e) => (e.innerHTML = svg(a.is_volume_muted ? "mute" : "volume", 20)));
@@ -401,7 +656,7 @@ class SpotifyPlayerCard extends HTMLElement {
 
     // Like status (re-check when the track changes)
     const track = a.media_content_id || a.sp_track_uri_origin;
-    if (track && track !== this._likedFor && a.sp_item_type !== "podcast") {
+    if (!idle && track && track !== this._likedFor && a.sp_item_type !== "podcast") {
       this._likedFor = track;
       this._liked = null;
       this._sp("check_track_favorites", { ids: idFromUri(track) })
@@ -423,7 +678,7 @@ class SpotifyPlayerCard extends HTMLElement {
   }
 
   _paintLike() {
-    for (const [id, size] of [["like", 26], ["mini-like", 20]]) {
+    for (const [id, size] of [["like", 26], ["mini-like", 20], ["c-like", 22]]) {
       const el = this.shadowRoot.getElementById(id);
       if (!el) continue;
       el.innerHTML = svg(this._liked ? "heart" : "heartOutline", size);
@@ -765,8 +1020,8 @@ class SpotifyPlayerCard extends HTMLElement {
 
 const STYLES = `
 :host { --sp-green: #1ed760; --sp-bg: #121212; --sp-elev: #242424; --sp-text: #fff; --sp-sub: #b3b3b3; }
-ha-card { overflow: hidden; background: var(--sp-bg); color: var(--sp-text); border-radius: var(--ha-card-border-radius, 12px); }
-.root { position: relative; height: var(--card-height); display: flex; flex-direction: column; font-family: "Circular", "Helvetica Neue", Helvetica, Arial, sans-serif; }
+ha-card { display: block; overflow: hidden; background: var(--sp-bg); color: var(--sp-text); border-radius: var(--ha-card-border-radius, 12px); }
+.root { position: relative; height: var(--card-height); display: flex; flex-direction: column; transition: height .35s cubic-bezier(.2,.8,.2,1); font-family: "Circular", "Helvetica Neue", Helvetica, Arial, sans-serif; }
 .bg { position: absolute; inset: 0; background-size: cover; background-position: center; filter: blur(60px) saturate(1.4) brightness(.45); transform: scale(1.4); opacity: .9; pointer-events: none; }
 .bg::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(18,18,18,.2), #121212 85%); }
 .panel { position: relative; flex: 1; overflow-y: auto; padding: 16px 16px 8px; scrollbar-width: thin; scrollbar-color: #555 transparent; }
@@ -856,6 +1111,36 @@ h3 { font-size: 16px; margin: 18px 0 6px; }
 .loading { display: flex; justify-content: center; padding: 32px 0; }
 .spinner { width: 28px; height: 28px; border: 3px solid rgba(255,255,255,.2); border-top-color: var(--sp-green); border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+/* footer layout */
+.compact-view, .collapse { display: none; }
+.root.footer.expanded { height: min(var(--card-height), calc(100dvh - 72px)); }
+.root.footer.compact { height: var(--compact-height); min-height: 132px; max-height: 260px; }
+.root.compact > .panel, .root.compact > .bar, .root.compact > .tabs { display: none; }
+.root.compact .compact-view { position: relative; display: flex; flex-direction: column; justify-content: space-between; height: 100%; box-sizing: border-box; padding: 12px 14px 10px; }
+.root.compact .bg { filter: blur(18px) saturate(1.3) brightness(.55); transform: scale(1.2); }
+.root.compact .bg::after { background: linear-gradient(180deg, rgba(0,0,0,.15), rgba(0,0,0,.55)); }
+.c-top { display: flex; align-items: center; gap: 10px; cursor: pointer; min-width: 0; }
+#c-cover { width: 44px; height: 44px; border-radius: 4px; object-fit: cover; flex: none; box-shadow: 0 4px 12px rgba(0,0,0,.4); }
+#c-cover.empty { visibility: hidden; }
+.c-text { flex: 1; min-width: 0; font-size: 14px; }
+.c-text .artist { font-size: 12px; color: rgba(255,255,255,.75); }
+#c-expand { color: #fff; }
+.c-controls { display: flex; align-items: center; justify-content: space-around; }
+.c-controls .icon:not(.toggle) { color: #fff; }
+.playbtn.small { width: 46px; height: 46px; }
+.c-progress { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: rgba(255,255,255,.2); }
+.c-progress div { height: 100%; width: 0; background: #fff; }
+.root.expanded .collapse { display: flex; position: absolute; top: 4px; right: 6px; z-index: 3; color: #fff; background: rgba(0,0,0,.3); border-radius: 50%; padding: 4px; }
+/* device picker sheet */
+.sheet { position: absolute; inset: 0; z-index: 5; background: rgba(0,0,0,.6); display: flex; align-items: flex-end; }
+.sheet.hidden { display: none; }
+.sheet-card { width: 100%; max-height: 80%; overflow-y: auto; background: #282828; border-radius: 12px 12px 0 0; padding: 16px 16px 12px; box-sizing: border-box; }
+.sheet-card h3 { margin: 0 0 6px; }
+.sheet-last { font-size: 13px; color: var(--sp-sub); margin-bottom: 8px; }
+.sheet-last b { color: #fff; font-weight: 600; }
+.sheet-actions { display: flex; justify-content: space-between; }
+.loading.small { padding: 8px 0; }
+.loading.small .spinner { width: 18px; height: 18px; border-width: 2px; }
 `;
 
 customElements.define("spotify-player-card", SpotifyPlayerCard);
