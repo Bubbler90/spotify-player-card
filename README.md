@@ -64,13 +64,15 @@ type: custom:spotify-player-card
 entity: media_player.spotifyplus_dein_name
 layout: footer
 compact_height: 10vh   # optional, Höhe der kompakten Leiste
+auto_expand: false     # optional, true = am Seitenende automatisch aufklappen
 ```
 
 Verhalten:
 
 - Oben auf der Seite zeigt die Karte nur eine kompakte Leiste (ca. 1/10 des Bildschirms) mit Cover, Titel, Herz, Zurück, Play und Weiter, das Albumcover liegt unscharf im Hintergrund.
-- Scrollst du ganz nach unten, klappt der volle Player mit Warteschlange, Bibliothek, Suche und Geräten auf.
-- Scrollst du wieder nach oben, wird er wieder kompakt. Alternativ mit dem Pfeil auf- und zuklappen.
+- Ein Tipp auf den Pfeil (oder auf Cover/Titel) klappt den vollen Player mit Warteschlange, Bibliothek, Suche und Geräten auf.
+- Mit dem Pfeil oben rechts oder durch Hochscrollen wird er wieder kompakt.
+- Optional `auto_expand: true`: Dann klappt der Player auch automatisch auf, wenn du ganz nach unten scrollst.
 
 ### Play aus dem Leerlauf
 

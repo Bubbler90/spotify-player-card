@@ -9,10 +9,11 @@
  *   height: 640                             (optional, px)
  *   default_tab: player                     (player | queue | library | search | devices)
  *   layout: full                            (full | footer)  footer = compact bar that expands at page end
+ *   auto_expand: false                      (optional, true = also expand when scrolling to the page end)
  *   compact_height: 10vh                    (optional, height of the compact footer bar)
  */
 
-const CARD_VERSION = "0.2.1";
+const CARD_VERSION = "0.2.2";
 
 const ICONS = {
   play: "M8 5.14v13.72a1 1 0 0 0 1.5.86l11-6.86a1 1 0 0 0 0-1.72l-11-6.86A1 1 0 0 0 8 5.14z",
@@ -99,7 +100,7 @@ class SpotifyPlayerCard extends HTMLElement {
 
   setConfig(config) {
     if (!config || !config.entity) throw new Error("Bitte eine SpotifyPlus media_player-Entität angeben (entity).");
-    this._config = { height: 640, default_tab: "player", layout: "full", compact_height: "10vh", ...config };
+    this._config = { height: 640, default_tab: "player", layout: "full", compact_height: "10vh", auto_expand: false, ...config };
     this._footer = this._config.layout === "footer";
     if (this._footer && this.isConnected) this._attachScroll();
     else if (!this._footer) this._detachScroll();
@@ -209,7 +210,7 @@ class SpotifyPlayerCard extends HTMLElement {
     if (Date.now() - (this._modeChangedAt || 0) < 600) return;
     if (!this._expanded) {
       // Expand when the user scrolls down to the very end of the page.
-      if (delta > 0 && max - top < 48) this._setExpanded(true, el);
+      if (this._config.auto_expand && delta > 0 && max - top < 48) this._setExpanded(true, el);
     } else {
       // Collapse as soon as the user scrolls back up a bit.
       if (this._anchorTop - top > 60) this._setExpanded(false);
@@ -223,7 +224,7 @@ class SpotifyPlayerCard extends HTMLElement {
   }
 
   _pushDown() {
-    if (this._expanded || Date.now() - (this._modeChangedAt || 0) < 600) return;
+    if (!this._config.auto_expand || this._expanded || Date.now() - (this._modeChangedAt || 0) < 600) return;
     const { el, atBottom } = this._scrollInfo();
     if (atBottom) this._setExpanded(true, el);
   }
