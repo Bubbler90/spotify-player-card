@@ -1,0 +1,6 @@
+{
+  "name": "Spotify Player Card",
+  "filename": "spotify-player-card.js",
+  "render_readme": true,
+  "homeassistant": "2025.1.0"
+}
