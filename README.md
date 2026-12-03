@@ -30,10 +30,8 @@ Die offizielle Spotify-Integration kann parallel eingerichtet bleiben. Die Karte
 ## Installation über HACS
 
 1. HACS → Menü (⋮) → **Benutzerdefinierte Repositories**
-2. Repository-URL dieses Repos eintragen, Typ **Dashboard**, hinzufügen
+2. `https://github.com/Bubbler90/spotify-player-card` eintragen, Typ **Dashboard**, hinzufügen
 3. „Spotify Player Card“ herunterladen und die Seite neu laden (Strg+F5 bzw. App-Cache leeren)
-
-Hinweis: Weil das Repository privat ist, braucht HACS Zugriff darauf. Alternativ die manuelle Installation nutzen.
 
 ## Manuelle Installation
 
